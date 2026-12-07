@@ -15,7 +15,7 @@ from calculatefee import calculate_fee
 
 TransferStatus = Literal["PENDING", "PAID", "FAILED", "CANCELED"]
 DEFAULT_DATABASE_PATH = Path(
-    os.environ.get("WIREMIT_DB_PATH", Path(__file__).with_name("wiremitdb.db"))
+    os.environ.get("WIREMIT_DB_PATH", Path(__file__).with_name("wiremit.db"))
 )
 
 
@@ -36,11 +36,25 @@ class TransferResponse(BaseModel):
     id: int
     customerId: int
     recipientId: int
+    customerName: str
+    recipientName: str
     amount: float
     fee: float
     total: float
     status: TransferStatus
     createdAt: str
+
+
+class RecipientSummary(BaseModel):
+    id: int
+    name: str
+
+
+class CustomerSummary(BaseModel):
+    id: int
+    name: str
+    email: str
+    recipients: list[RecipientSummary]
 
 
 @contextmanager
@@ -62,12 +76,24 @@ def serialize_transfer(row: sqlite3.Row) -> dict:
         "id": row["id"],
         "customerId": row["customer_id"],
         "recipientId": row["recipient_id"],
+        "customerName": row["customer_name"],
+        "recipientName": row["recipient_name"],
         "amount": row["amount_cents"] / 100,
         "fee": row["fee_cents"] / 100,
         "total": row["total_cents"] / 100,
         "status": row["status"],
         "createdAt": row["created_at"],
     }
+
+
+TRANSFER_DETAILS_QUERY = """
+    SELECT t.*, c.name AS customer_name, r.name AS recipient_name
+    FROM transfers AS t
+    JOIN customers AS c ON c.id = t.customer_id
+    JOIN recipients AS r
+        ON r.id = t.recipient_id
+       AND r.customer_id = t.customer_id
+    """
 
 
 def create_app(database_path: Optional[Path] = None) -> FastAPI:
@@ -135,7 +161,7 @@ def create_app(database_path: Optional[Path] = None) -> FastAPI:
                 (payload.customer_id, payload.recipient_id, amount_cents),
             )
             row = connection.execute(
-                "SELECT * FROM transfers WHERE id = ?",
+                TRANSFER_DETAILS_QUERY + "WHERE t.id = ?",
                 (cursor.lastrowid,),
             ).fetchone()
 
@@ -150,7 +176,7 @@ def create_app(database_path: Optional[Path] = None) -> FastAPI:
     def get_transfer(transfer_id: int) -> dict:
         with database_connection(app.state.database_path) as connection:
             row = connection.execute(
-                "SELECT * FROM transfers WHERE id = ?",
+                TRANSFER_DETAILS_QUERY + "WHERE t.id = ?",
                 (transfer_id,),
             ).fetchone()
         if row is None:
@@ -184,10 +210,44 @@ def create_app(database_path: Optional[Path] = None) -> FastAPI:
                 )
 
             row = connection.execute(
-                "SELECT * FROM transfers WHERE id = ?",
+                TRANSFER_DETAILS_QUERY + "WHERE t.id = ?",
                 (transfer_id,),
             ).fetchone()
             return serialize_transfer(row)
+
+    @app.get("/customers", response_model=list[CustomerSummary])
+    def list_customers() -> list[dict]:
+        with database_connection(app.state.database_path) as connection:
+            rows = connection.execute(
+                """
+                SELECT
+                    c.id AS customer_id,
+                    c.name AS customer_name,
+                    c.email AS customer_email,
+                    r.id AS recipient_id,
+                    r.name AS recipient_name
+                FROM customers AS c
+                LEFT JOIN recipients AS r ON r.customer_id = c.id
+                ORDER BY c.name, c.id, r.name, r.id
+                """
+            ).fetchall()
+
+        customers = {}
+        for row in rows:
+            customer = customers.setdefault(
+                row["customer_id"],
+                {
+                    "id": row["customer_id"],
+                    "name": row["customer_name"],
+                    "email": row["customer_email"],
+                    "recipients": [],
+                },
+            )
+            if row["recipient_id"] is not None:
+                customer["recipients"].append(
+                    {"id": row["recipient_id"], "name": row["recipient_name"]}
+                )
+        return list(customers.values())
 
     @app.get(
         "/customers/{customer_id}/transfers",
@@ -207,19 +267,19 @@ def create_app(database_path: Optional[Path] = None) -> FastAPI:
 
             if status is None:
                 rows = connection.execute(
-                    """
-                    SELECT * FROM transfers
-                    WHERE customer_id = ?
-                    ORDER BY created_at DESC, id DESC
+                    TRANSFER_DETAILS_QUERY
+                    + """
+                    WHERE t.customer_id = ?
+                    ORDER BY t.created_at DESC, t.id DESC
                     """,
                     (customer_id,),
                 ).fetchall()
             else:
                 rows = connection.execute(
-                    """
-                    SELECT * FROM transfers
-                    WHERE customer_id = ? AND status = ?
-                    ORDER BY created_at DESC, id DESC
+                    TRANSFER_DETAILS_QUERY
+                    + """
+                    WHERE t.customer_id = ? AND t.status = ?
+                    ORDER BY t.created_at DESC, t.id DESC
                     """,
                     (customer_id, status),
                 ).fetchall()

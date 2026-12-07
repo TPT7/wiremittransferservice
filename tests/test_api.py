@@ -15,7 +15,11 @@ class TransferApiTests(unittest.TestCase):
         connection = sqlite3.connect(self.database_path)
         try:
             connection.executescript(
-                (Path(__file__).with_name("schema.sql")).read_text(encoding="utf-8")
+                (
+                    Path(__file__).resolve().parents[1]
+                    / "database"
+                    / "schema.sql"
+                ).read_text(encoding="utf-8")
             )
             connection.executemany(
                 "INSERT INTO customers (id, name, email) VALUES (?, ?, ?)",
@@ -79,6 +83,8 @@ class TransferApiTests(unittest.TestCase):
         self.assertEqual(result["id"], 3)
         self.assertEqual(result["customerId"], 1)
         self.assertEqual(result["recipientId"], 1)
+        self.assertEqual(result["customerName"], "Customer One")
+        self.assertEqual(result["recipientName"], "Recipient One")
         self.assertEqual(result["amount"], 100.0)
         self.assertEqual(result["fee"], 3.0)
         self.assertEqual(result["total"], 103.0)
@@ -109,7 +115,30 @@ class TransferApiTests(unittest.TestCase):
         response = self.client.get("/transfers/1")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["customerId"], 1)
+        self.assertEqual(response.json()["customerName"], "Customer One")
+        self.assertEqual(response.json()["recipientName"], "Recipient One")
         self.assertEqual(response.json()["status"], "PENDING")
+
+    def test_list_customers_includes_names_and_saved_recipients(self):
+        response = self.client.get("/customers")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            [
+                {
+                    "id": 1,
+                    "name": "Customer One",
+                    "email": "one@example.com",
+                    "recipients": [{"id": 1, "name": "Recipient One"}],
+                },
+                {
+                    "id": 2,
+                    "name": "Customer Two",
+                    "email": "two@example.com",
+                    "recipients": [{"id": 2, "name": "Recipient Two"}],
+                },
+            ],
+        )
 
     def test_cancel_pending_transfer_and_conflict_for_paid_transfer(self):
         canceled = self.client.patch("/transfers/1/cancel")

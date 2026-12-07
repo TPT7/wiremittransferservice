@@ -2,6 +2,7 @@ INSERT INTO customers (id, name, email) VALUES
     (1, 'Tanatswa Chimoto', 'tanatswa@example.com'),
     (2, 'Jonasi Jeke', 'jonasi@example.com'),
     (3, 'Chiedza Chimodho', 'chiedza@example.com'),
+    (4, 'Tafara Hombe', 'tafara@example.com');
 
 INSERT INTO recipients (id, customer_id, name) VALUES
     (1, 1, 'Tinotenda Chimoto'),

@@ -1,0 +1,52 @@
+services:
+  db-init:
+    build: .
+    command: ["python", "database/init_db.py"]
+    environment:
+      WIREMIT_DB_PATH: ${WIREMIT_DB_PATH:-/data/wiremit.db}
+    volumes:
+      - wiremit-data:/data
+    restart: "no"
+
+  api:
+    build: .
+    environment:
+      WIREMIT_DB_PATH: ${WIREMIT_DB_PATH:-/data/wiremit.db}
+    ports:
+      - "${API_PORT:-8000}:8000"
+    volumes:
+      - wiremit-data:/data
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+  web:
+    build: .
+    command:
+      - streamlit
+      - run
+      - app.py
+      - --server.address=0.0.0.0
+      - --server.port=8501
+    environment:
+      WIREMIT_API_URL: ${WIREMIT_API_URL:-http://api:8000}
+    ports:
+      - "${WEB_PORT:-8501}:8501"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  wiremit-data:

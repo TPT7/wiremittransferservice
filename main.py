@@ -1,0 +1,231 @@
+import os
+import sqlite3
+from contextlib import contextmanager
+from decimal import Decimal
+from pathlib import Path
+from typing import Generator, Literal, Optional
+
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+from calculatefee import calculate_fee
+
+
+TransferStatus = Literal["PENDING", "PAID", "FAILED", "CANCELED"]
+DEFAULT_DATABASE_PATH = Path(
+    os.environ.get("WIREMIT_DB_PATH", Path(__file__).with_name("wiremitdb.db"))
+)
+
+
+class TransferRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    customer_id: int = Field(alias="customerId", gt=0)
+    recipient_id: int = Field(alias="recipientId", gt=0)
+    amount: Decimal = Field(
+        ge=Decimal("10.00"),
+        le=Decimal("1000.00"),
+        max_digits=6,
+        decimal_places=2,
+    )
+
+
+class TransferResponse(BaseModel):
+    id: int
+    customerId: int
+    recipientId: int
+    amount: float
+    fee: float
+    total: float
+    status: TransferStatus
+    createdAt: str
+
+
+@contextmanager
+def database_connection(
+    database_path: Path,
+) -> Generator[sqlite3.Connection, None, None]:
+    connection = sqlite3.connect(database_path, timeout=5.0)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys = ON")
+    try:
+        yield connection
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def serialize_transfer(row: sqlite3.Row) -> dict:
+    return {
+        "id": row["id"],
+        "customerId": row["customer_id"],
+        "recipientId": row["recipient_id"],
+        "amount": row["amount_cents"] / 100,
+        "fee": row["fee_cents"] / 100,
+        "total": row["total_cents"] / 100,
+        "status": row["status"],
+        "createdAt": row["created_at"],
+    }
+
+
+def create_app(database_path: Optional[Path] = None) -> FastAPI:
+    app = FastAPI(title="Wiremit Transfer Service")
+    app.state.database_path = Path(database_path or DEFAULT_DATABASE_PATH)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request_handler(
+        request: Request, error: RequestValidationError
+    ) -> JSONResponse:
+        details = "; ".join(
+            "{}: {}".format(".".join(str(part) for part in item["loc"]), item["msg"])
+            for item in error.errors()
+        )
+        return JSONResponse(
+            status_code=400,
+            content={"detail": "Invalid request for {}: {}".format(request.url.path, details)},
+        )
+
+    @app.get("/health")
+    def health() -> dict:
+        try:
+            if not app.state.database_path.is_file():
+                raise sqlite3.OperationalError("database file does not exist")
+            with database_connection(app.state.database_path) as connection:
+                connection.execute("SELECT id FROM customers LIMIT 0")
+        except (OSError, sqlite3.Error):
+            raise HTTPException(
+                status_code=503,
+                detail={"status": "error", "message": "Database unavailable"},
+            ) from None
+        return {"status": "ok"}
+
+    @app.post("/transfers", response_model=TransferResponse, status_code=201)
+    def create_transfer(payload: TransferRequest) -> dict:
+        amount_cents = int(payload.amount * 100)
+        fee_cents = int(calculate_fee(payload.amount) * 100)
+
+        with database_connection(app.state.database_path) as connection:
+            customer = connection.execute(
+                "SELECT id FROM customers WHERE id = ?",
+                (payload.customer_id,),
+            ).fetchone()
+            if customer is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="customerId does not identify an existing customer",
+                )
+
+            recipient = connection.execute(
+                "SELECT id FROM recipients WHERE id = ? AND customer_id = ?",
+                (payload.recipient_id, payload.customer_id),
+            ).fetchone()
+            if recipient is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="recipientId does not belong to customerId",
+                )
+
+            cursor = connection.execute(
+                """
+                INSERT INTO transfers (customer_id, recipient_id, amount_cents, status)
+                VALUES (?, ?, ?, 'PENDING')
+                """,
+                (payload.customer_id, payload.recipient_id, amount_cents),
+            )
+            row = connection.execute(
+                "SELECT * FROM transfers WHERE id = ?",
+                (cursor.lastrowid,),
+            ).fetchone()
+
+            if row["fee_cents"] != fee_cents:
+                raise HTTPException(
+                    status_code=500,
+                    detail="Stored transfer fee does not match calculated fee",
+                )
+            return serialize_transfer(row)
+
+    @app.get("/transfers/{transfer_id}", response_model=TransferResponse)
+    def get_transfer(transfer_id: int) -> dict:
+        with database_connection(app.state.database_path) as connection:
+            row = connection.execute(
+                "SELECT * FROM transfers WHERE id = ?",
+                (transfer_id,),
+            ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Transfer not found")
+        return serialize_transfer(row)
+
+    @app.patch(
+        "/transfers/{transfer_id}/cancel",
+        response_model=TransferResponse,
+    )
+    def cancel_transfer(transfer_id: int) -> dict:
+        with database_connection(app.state.database_path) as connection:
+            cursor = connection.execute(
+                """
+                UPDATE transfers
+                SET status = 'CANCELED'
+                WHERE id = ? AND status = 'PENDING'
+                """,
+                (transfer_id,),
+            )
+            if cursor.rowcount == 0:
+                row = connection.execute(
+                    "SELECT status FROM transfers WHERE id = ?",
+                    (transfer_id,),
+                ).fetchone()
+                if row is None:
+                    raise HTTPException(status_code=404, detail="Transfer not found")
+                raise HTTPException(
+                    status_code=409,
+                    detail="Only PENDING transfers can be canceled",
+                )
+
+            row = connection.execute(
+                "SELECT * FROM transfers WHERE id = ?",
+                (transfer_id,),
+            ).fetchone()
+            return serialize_transfer(row)
+
+    @app.get(
+        "/customers/{customer_id}/transfers",
+        response_model=list[TransferResponse],
+    )
+    def list_customer_transfers(
+        customer_id: int,
+        status: Optional[TransferStatus] = Query(default=None),
+    ) -> list[dict]:
+        with database_connection(app.state.database_path) as connection:
+            customer = connection.execute(
+                "SELECT id FROM customers WHERE id = ?",
+                (customer_id,),
+            ).fetchone()
+            if customer is None:
+                raise HTTPException(status_code=404, detail="Customer not found")
+
+            if status is None:
+                rows = connection.execute(
+                    """
+                    SELECT * FROM transfers
+                    WHERE customer_id = ?
+                    ORDER BY created_at DESC, id DESC
+                    """,
+                    (customer_id,),
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    """
+                    SELECT * FROM transfers
+                    WHERE customer_id = ? AND status = ?
+                    ORDER BY created_at DESC, id DESC
+                    """,
+                    (customer_id, status),
+                ).fetchall()
+        return [serialize_transfer(row) for row in rows]
+
+    return app
+
+
+app = create_app()

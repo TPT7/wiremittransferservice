@@ -1,0 +1,4 @@
+fastapi>=0.116,<0.117
+httpx>=0.28,<0.30
+starlette>=0.46,<0.47
+uvicorn>=0.32,<1

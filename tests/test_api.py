@@ -99,6 +99,14 @@ class TransferApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("amount", response.json()["detail"])
 
+    def test_create_transfer_rejects_missing_customer(self):
+        response = self.client.post(
+            "/transfers",
+            json={"customerId": 999, "recipientId": 1, "amount": 100},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("customerId", response.json()["detail"])
+
     def test_create_transfer_rejects_recipient_from_another_customer(self):
         response = self.client.post(
             "/transfers",

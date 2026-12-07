@@ -134,8 +134,14 @@ def create_app(database_path: Optional[Path] = None) -> FastAPI:
 
         with database_connection(app.state.database_path) as connection:
             customer = connection.execute(
-                "SELECT id FROM customers WHERE id = ?",
-                (payload.customer_id,),
+                """
+                SELECT c.id, r.id AS recipient_id
+                FROM customers AS c
+                LEFT JOIN recipients AS r
+                    ON r.id = ? AND r.customer_id = c.id
+                WHERE c.id = ?
+                """,
+                (payload.recipient_id, payload.customer_id),
             ).fetchone()
             if customer is None:
                 raise HTTPException(
@@ -143,11 +149,7 @@ def create_app(database_path: Optional[Path] = None) -> FastAPI:
                     detail="customerId does not identify an existing customer",
                 )
 
-            recipient = connection.execute(
-                "SELECT id FROM recipients WHERE id = ? AND customer_id = ?",
-                (payload.recipient_id, payload.customer_id),
-            ).fetchone()
-            if recipient is None:
+            if customer["recipient_id"] is None:
                 raise HTTPException(
                     status_code=400,
                     detail="recipientId does not belong to customerId",

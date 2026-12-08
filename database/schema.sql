@@ -28,7 +28,7 @@ CREATE TABLE transfers (
         amount_cents + max((amount_cents * 3 + 50) / 100, 200)
     ) STORED,
     status TEXT NOT NULL
-        CHECK (status IN ('PENDING', 'PAID', 'FAILED', 'CANCELED')),
+        CHECK (status IN ('PENDING', 'PAID', 'FAILED', 'CANCELLED')),
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE RESTRICT,
     FOREIGN KEY (customer_id, recipient_id)

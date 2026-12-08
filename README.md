@@ -44,3 +44,9 @@ python -m unittest discover -v
 
 The tests use temporary databases and do not modify the local or Docker database.
 
+## Focus and next steps
+
+I focused mainly on the backend validating transfers, enforcing data integrity in SQLite and testing the API and fee calculation. SQLite allows the system to run locally while Docker provides a repeatable setup.
+
+Next I would add authentication and pagination and then migrate to PostgreSQL with versioned database migrations and production monitoring.
+

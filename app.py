@@ -7,7 +7,7 @@ import streamlit as st
 
 
 DEFAULT_API_URL = os.environ.get("WIREMIT_API_URL", "http://localhost:8000")
-STATUSES = ("PENDING", "PAID", "FAILED", "CANCELED")
+STATUSES = ("PENDING", "PAID", "FAILED", "CANCELLED")
 
 
 def api_request(
@@ -76,7 +76,9 @@ def main() -> None:
         customer = customer_by_id[customer_id]
         return "{} ({})".format(customer["name"], customer["email"])
 
-    create_tab, transfers_tab = st.tabs(("Create transfer", "View transfers"))
+    create_tab, pending_tab, transfers_tab = st.tabs(
+        ("Create transfer", "Approve or cancel", "View transfers")
+    )
 
     with create_tab:
         st.subheader("Create a transfer")
@@ -140,6 +142,87 @@ def main() -> None:
                 else:
                     st.success("Transfer created.")
                     st.json(transfer)
+
+    with pending_tab:
+        st.subheader("Pending transfers")
+        if customers_error:
+            st.error(customers_error)
+        elif not customer_ids:
+            st.info("No customers are available.")
+        else:
+            pending_customer_id = st.selectbox(
+                "Customer name",
+                customer_ids,
+                format_func=customer_label,
+                key="pending_customer_id",
+            )
+            pending_transfers, error = api_request(
+                "GET",
+                api_url,
+                "/customers/{}/transfers".format(int(pending_customer_id)),
+                params={"status": "PENDING"},
+            )
+            if error:
+                st.error(error)
+            elif not pending_transfers:
+                st.info("This customer has no pending transfers.")
+            else:
+                for transfer in pending_transfers:
+                    details, approve_button, cancel_button = st.columns(
+                        (4, 1, 1)
+                    )
+                    with details:
+                        st.markdown(
+                            "**Transfer #{}** - {} to {}".format(
+                                transfer["id"],
+                                transfer["customerName"],
+                                transfer["recipientName"],
+                            )
+                        )
+                        st.caption(
+                            "Amount: ${:.2f} | Fee: ${:.2f} | Total: ${:.2f}".format(
+                                transfer["amount"],
+                                transfer["fee"],
+                                transfer["total"],
+                            )
+                        )
+                    with approve_button:
+                        if st.button(
+                            "Approve",
+                            key="approve_{}".format(transfer["id"]),
+                            use_container_width=True,
+                        ):
+                            updated, action_error = api_request(
+                                "PATCH",
+                                api_url,
+                                "/transfers/{}/approve".format(transfer["id"]),
+                            )
+                            if action_error:
+                                st.error(action_error)
+                            else:
+                                st.success(
+                                    "Transfer #{} approved.".format(updated["id"])
+                                )
+                                st.rerun()
+                    with cancel_button:
+                        if st.button(
+                            "Cancel",
+                            key="cancel_{}".format(transfer["id"]),
+                            use_container_width=True,
+                        ):
+                            updated, action_error = api_request(
+                                "PATCH",
+                                api_url,
+                                "/transfers/{}/cancel".format(transfer["id"]),
+                            )
+                            if action_error:
+                                st.error(action_error)
+                            else:
+                                st.success(
+                                    "Transfer #{} canceled.".format(updated["id"])
+                                )
+                                st.rerun()
+                    st.divider()
 
     with transfers_tab:
         st.subheader("View customer transfers")

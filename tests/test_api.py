@@ -151,9 +151,17 @@ class TransferApiTests(unittest.TestCase):
     def test_cancel_pending_transfer_and_conflict_for_paid_transfer(self):
         canceled = self.client.patch("/transfers/1/cancel")
         self.assertEqual(canceled.status_code, 200)
-        self.assertEqual(canceled.json()["status"], "CANCELED")
+        self.assertEqual(canceled.json()["status"], "CANCELLED")
 
         conflict = self.client.patch("/transfers/2/cancel")
+        self.assertEqual(conflict.status_code, 409)
+
+    def test_approve_pending_transfer_and_conflict_for_paid_transfer(self):
+        approved = self.client.patch("/transfers/1/approve")
+        self.assertEqual(approved.status_code, 200)
+        self.assertEqual(approved.json()["status"], "PAID")
+
+        conflict = self.client.patch("/transfers/2/approve")
         self.assertEqual(conflict.status_code, 409)
 
     def test_list_customer_transfers_newest_first_and_filter_by_status(self):

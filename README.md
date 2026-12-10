@@ -26,8 +26,8 @@ python database/init_db.py
 uvicorn main:app --reload
 ```
 
-Run `python database/init_db.py` again to add the transfer-query indexes to an
-existing database; existing rows are preserved.
+Run `python database/init_db.py` again to add the transfer-query indexes and
+migrate older `CANCELED` statuses to `CANCELLED`; existing rows are preserved.
 
 Set `WIREMIT_DB_PATH` to choose another SQLite file. The default is
 `wiremit.db` beside the application.

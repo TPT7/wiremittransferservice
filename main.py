@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from calculatefee import calculate_fee
 
 
-TransferStatus = Literal["PENDING", "PAID", "FAILED", "CANCELED"]
+TransferStatus = Literal["PENDING", "PAID", "FAILED", "CANCELLED"]
 DEFAULT_DATABASE_PATH = Path(
     os.environ.get("WIREMIT_DB_PATH", Path(__file__).with_name("wiremit.db"))
 )
@@ -194,7 +194,7 @@ def create_app(database_path: Optional[Path] = None) -> FastAPI:
             cursor = connection.execute(
                 """
                 UPDATE transfers
-                SET status = 'CANCELED'
+                SET status = 'CANCELLED'
                 WHERE id = ? AND status = 'PENDING'
                 """,
                 (transfer_id,),
@@ -209,6 +209,38 @@ def create_app(database_path: Optional[Path] = None) -> FastAPI:
                 raise HTTPException(
                     status_code=409,
                     detail="Only PENDING transfers can be canceled",
+                )
+
+            row = connection.execute(
+                TRANSFER_DETAILS_QUERY + "WHERE t.id = ?",
+                (transfer_id,),
+            ).fetchone()
+            return serialize_transfer(row)
+
+    @app.patch(
+        "/transfers/{transfer_id}/approve",
+        response_model=TransferResponse,
+    )
+    def approve_transfer(transfer_id: int) -> dict:
+        with database_connection(app.state.database_path) as connection:
+            cursor = connection.execute(
+                """
+                UPDATE transfers
+                SET status = 'PAID'
+                WHERE id = ? AND status = 'PENDING'
+                """,
+                (transfer_id,),
+            )
+            if cursor.rowcount == 0:
+                row = connection.execute(
+                    "SELECT status FROM transfers WHERE id = ?",
+                    (transfer_id,),
+                ).fetchone()
+                if row is None:
+                    raise HTTPException(status_code=404, detail="Transfer not found")
+                raise HTTPException(
+                    status_code=409,
+                    detail="Only PENDING transfers can be approved",
                 )
 
             row = connection.execute(
